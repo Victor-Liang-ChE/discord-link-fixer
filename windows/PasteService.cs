@@ -163,6 +163,8 @@ sealed class PasteService {
         bool steamEligible;
         bool steamRetry;
         long nextSteamRetry;
+        long nextPrepareRetry;
+        int prepareRetries;
         public ClipboardWindow(PasteService service) {
             this.service = service;
             CreateHandle(new CreateParams { Parent = (IntPtr)(-3) });
@@ -201,14 +203,21 @@ sealed class PasteService {
                 if (eligible && !steamEligible) dirty = true;
                 steamEligible = eligible;
                 if (eligible && steamRetry && Now >= nextSteamRetry) { nextSteamRetry = Now + 250; dirty = true; }
-                if (dirty && !transaction.Pending) { dirty = false; transaction.Prepare(); }
+                if (dirty && !transaction.Pending && Now >= nextPrepareRetry) {
+                    dirty = false; transaction.Prepare();
+                    if (transaction.LastPrepareFailed && prepareRetries < 8) {
+                        // Transient clipboard contention must not drop the conversion until
+                        // the next copy: retry the snapshot a few times shortly.
+                        prepareRetries++; dirty = true; nextPrepareRetry = Now + 250;
+                    } else prepareRetries = 0;
+                }
                 service.readySequence = transaction.ReadySequence;
                 service.ClipboardPending = transaction.Pending;
                 service.ClipboardPending = transaction.Pending;
             } catch (Exception error) { service.readySequence = 0; Program.Error("clipboard_operation", error); }
         }
         protected override void WndProc(ref Message message) {
-            if (message.Msg == 0x31D) { if (NativeClipboard.GetClipboardSequenceNumber() != transaction.ReadySequence) { dirty = true; service.readySequence = 0; } return; }
+            if (message.Msg == 0x31D) { if (NativeClipboard.GetClipboardSequenceNumber() != transaction.ReadySequence) { dirty = true; prepareRetries = 0; service.readySequence = 0; } return; }
             if (message.Msg == JobMessage || message.Msg == StopMessage) { Pump(); return; }
             base.WndProc(ref message);
         }

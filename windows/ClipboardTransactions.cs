@@ -30,15 +30,21 @@ sealed class ClipboardTransaction {
     long deadline;
     public bool Pending { get { return original != null; } }
     public uint ReadySequence { get { return original != null ? store.Sequence : candidate == null ? 0 : candidate.Sequence; } }
+    public bool LastPrepareFailed { get; private set; }
     public ClipboardTransaction(IClipboardStore store, Func<string, string> convert = null, Action<string> prepare = null) {
         this.store = store; this.convert = convert ?? Program.ConvertLink; this.prepare = prepare;
     }
 
     public void Prepare() {
-        if (original != null && store.Owns(changed)) return;
+        if (original != null && store.Owns(changed)) { LastPrepareFailed = false; return; }
         original = null; candidate = null; replacement = null;
         ClipboardSnapshot snapshot = store.Read();
-        if (snapshot == null) return;
+        if (snapshot == null) {
+            NativeClipboard native = store as NativeClipboard;
+            LastPrepareFailed = native != null && native.LastReadTransientFailure;
+            return;
+        }
+        LastPrepareFailed = false;
         string converted;
         try { if (prepare != null) prepare(snapshot.Text); converted = convert(snapshot.Text); }
         catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return; }
@@ -84,6 +90,7 @@ sealed class NativeClipboard : IClipboardStore {
     readonly uint html, rtf, history, cloud, marker, sourceUrl, sourceToken;
     byte[] ownedMarker;
     bool partialWrite;
+    public bool LastReadTransientFailure { get; private set; }
     [DllImport("user32.dll", SetLastError=true)] static extern bool OpenClipboard(IntPtr window);
     [DllImport("user32.dll")] static extern bool CloseClipboard();
     [DllImport("user32.dll", SetLastError=true)] static extern bool EmptyClipboard();
@@ -132,6 +139,7 @@ sealed class NativeClipboard : IClipboardStore {
     }
 
     public ClipboardSnapshot Read() {
+        LastReadTransientFailure = false;
         for (int attempt = 0; attempt < 2; attempt++) {
             ClipboardSnapshot snapshot = ReadLocked();
             if (snapshot == null) return null;
@@ -139,15 +147,30 @@ sealed class NativeClipboard : IClipboardStore {
             // Delayed rendering can finalize the sequence when CloseClipboard runs. Re-read,
             // rather than attributing a concurrent user's copy to our older snapshot.
         }
+        LastReadTransientFailure = true;
         return null;
     }
     ClipboardSnapshot ReadLocked() {
-        if (!OpenClipboard(window)) return null;
+        if (!OpenClipboard(window)) { LastReadTransientFailure = true; return null; }
         try {
-            List<uint> formats = new List<uint>();
+            List<uint> enumerated = new List<uint>();
             for (uint format = EnumClipboardFormats(0); format != 0; format = EnumClipboardFormats(format)) {
-                if (!Allowed(format) || formats.Count == MaxFormats) return null;
-                formats.Add(format);
+                // Skip formats we neither need nor can safely snapshot (for example Firefox
+                // DataObject and moz-private formats): the converted paste is plain Unicode
+                // text, and restore republishes the saved standard formats. Failing the
+                // whole snapshot for an unrelated format silently disabled conversion.
+                // Built-in non-text payload formats (bitmap, file, ...) still reject the
+                // snapshot outright, so file/image clipboards are never converted.
+                if (!Allowed(format)) {
+                    if (format < 0xC000) return null;
+                    continue;
+                }
+                enumerated.Add(format);
+                if (enumerated.Count > 64) return null;
+            }
+            List<uint> formats = new List<uint>();
+            foreach (uint priority in new uint[] { 13, 1, 7, 16, html, rtf, sourceUrl, sourceToken, history, cloud, marker }) {
+                if (enumerated.Contains(priority) && formats.Count < MaxFormats) formats.Add(priority);
             }
             if (!formats.Contains(13)) return null;
             Dictionary<uint, byte[]> saved = new Dictionary<uint, byte[]>();

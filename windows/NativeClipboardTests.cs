@@ -164,18 +164,39 @@ static class NativeClipboardTests {
                 Publish(sourceUrl, urlBytes); Publish(sourceToken, tokenBytes); Publish(history, new byte[4]); Publish(cloud, new byte[4]);
             } finally { CloseClipboard(); }
             sequence = store.Sequence;
-            Check(store.Read() == null && store.Sequence == sequence, "Chromium input format count limit retained");
+            snapshot = store.Read();
+            Check(snapshot != null && snapshot.Text == "https://x.com/user/status/123" && snapshot.Formats.Count <= NativeClipboard.MaxFormats && store.Sequence == sequence, "Chromium input format count bounded to saved limit");
+            uint spoof = RegisterClipboardFormat("Chromium internal source URL spoof");
             Check(OpenClipboard(window.Handle), "Chromium lookalike format fixture lock");
-            try { EmptyClipboard(); Publish(13, Text("https://x.com/user/status/123")); Publish(RegisterClipboardFormat("Chromium internal source URL spoof"), new byte[] { 1 }); }
+            try { EmptyClipboard(); Publish(13, Text("https://x.com/user/status/123")); Publish(spoof, new byte[] { 1 }); }
             finally { CloseClipboard(); }
             sequence = store.Sequence;
-            Check(store.Read() == null && store.Sequence == sequence, "lookalike Chromium format remains unknown");
+            snapshot = store.Read();
+            Check(snapshot != null && snapshot.Text == "https://x.com/user/status/123" && !snapshot.Formats.ContainsKey(spoof) && store.Sequence == sequence, "lookalike Chromium format skipped, never materialized");
 
+            uint unknownFormat = RegisterClipboardFormat("UnknownSerializedObjectTest");
             Check(OpenClipboard(window.Handle), "unknown-format clipboard lock");
-            try { EmptyClipboard(); Publish(13, Text("https://x.com/user/status/123")); Publish(RegisterClipboardFormat("UnknownSerializedObjectTest"), new byte[] { 1, 2, 3 }); }
+            try { EmptyClipboard(); Publish(13, Text("https://x.com/user/status/123")); Publish(unknownFormat, new byte[] { 1, 2, 3 }); }
             finally { CloseClipboard(); }
             sequence = store.Sequence;
-            Check(store.Read() == null && store.Sequence == sequence, "unknown custom formats never materialized");
+            snapshot = store.Read();
+            Check(snapshot != null && snapshot.Text == "https://x.com/user/status/123" && !snapshot.Formats.ContainsKey(unknownFormat) && store.Sequence == sequence, "unknown custom formats skipped, never materialized");
+
+            uint dataObject = RegisterClipboardFormat("DataObject");
+            uint mozHtml = RegisterClipboardFormat("text/html");
+            uint mozContext = RegisterClipboardFormat("text/_moz_htmlcontext");
+            uint mozInfo = RegisterClipboardFormat("text/_moz_htmlinfo");
+            uint mozUrl = RegisterClipboardFormat("text/x-moz-url-priv");
+            uint olePrivate = RegisterClipboardFormat("Ole Private Data");
+            Check(OpenClipboard(window.Handle), "Firefox format clipboard lock");
+            try {
+                EmptyClipboard(); Publish(dataObject, new byte[] { 1, 2, 3 }); Publish(mozHtml, Encoding.UTF8.GetBytes("<a href=\"https://x.com/user/status/123\">x</a>"));
+                Publish(13, Text("https://x.com/user/status/123")); Publish(html, rich[html]); Publish(mozContext, new byte[] { 1 }); Publish(mozInfo, new byte[] { 2 });
+                Publish(mozUrl, Encoding.Unicode.GetBytes("https://x.com/user/status/123\0")); Publish(olePrivate, new byte[] { 4 }); Publish(sourceUrl, urlBytes); Publish(sourceToken, tokenBytes);
+            } finally { CloseClipboard(); }
+            sequence = store.Sequence;
+            snapshot = store.Read();
+            Check(snapshot != null && snapshot.Text == "https://x.com/user/status/123" && snapshot.Formats.Count <= NativeClipboard.MaxFormats && !snapshot.Formats.ContainsKey(dataObject) && !snapshot.Formats.ContainsKey(mozContext) && !snapshot.Formats.ContainsKey(olePrivate) && store.Sequence == sequence, "Firefox format set snapshots text without materializing private formats");
 
             Check(OpenClipboard(window.Handle), "file clipboard lock");
             try { EmptyClipboard(); Publish(13, Text("https://x.com/user/status/123")); Publish(15, new byte[32]); }
